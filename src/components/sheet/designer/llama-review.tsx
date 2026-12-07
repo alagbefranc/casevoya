@@ -200,7 +200,7 @@ export function LlamaReview({ data }: { data: LlamaReviewData }) {
                   <tr key={field.id}>
                     <td>{field.label}</td>
                     <td>
-                      {field.value}
+                      {field.value || "Missing"}
                       {field.expiry === "expired" ? (
                         <span className="bd bad">
                           <i></i>Expired
@@ -214,21 +214,45 @@ export function LlamaReview({ data }: { data: LlamaReviewData }) {
                     </td>
                     <td>{field.citation}</td>
                     <td>
-                      {field.status === "suggested" ? (
-                        <button
-                          className="btn s sm"
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            const step = readyCode();
-                            if (!step) return;
-                            void run(() =>
-                              reviewLlamaSuggestion({ organizationId: data.organizationId, suggestionId: field.id, decision: "rejected", code: step }),
-                            );
-                          }}
-                        >
-                          Reject
-                        </button>
+                      {field.status === "needs_review" ? (
+                        <span className="bd rev">
+                          <i></i>
+                          {field.value ? "Low confidence" : "Missing"}
+                        </span>
+                      ) : null}
+                      {field.status === "suggested" || field.status === "needs_review" ? (
+                        <>
+                          {field.status === "needs_review" && field.value ? (
+                            <button
+                              className="btn s sm"
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                const step = readyCode();
+                                if (!step) return;
+                                void run(() =>
+                                  reviewLlamaSuggestion({ organizationId: data.organizationId, suggestionId: field.id, decision: "accepted", code: step }),
+                                );
+                              }}
+                            >
+                              Accept
+                            </button>
+                          ) : null}
+                          <button
+                            className="btn s sm"
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              const step = readyCode();
+                              if (!step) return;
+                              void run(() =>
+                                reviewLlamaSuggestion({ organizationId: data.organizationId, suggestionId: field.id, decision: "rejected", code: step }),
+                              );
+                            }}
+                          >
+                            Reject
+                          </button>
+                        </>
                       ) : (
                         field.status
                       )}
@@ -273,10 +297,16 @@ export function LlamaReview({ data }: { data: LlamaReviewData }) {
               <tr key={figure.id}>
                 <td>{figure.personName}</td>
                 <td>{figure.label}</td>
-                <td>{figure.value}</td>
+                <td>{figure.value || "Missing"}</td>
                 <td>{figure.citation}</td>
                 <td>
-                  {figure.status === "suggested" ? (
+                  {figure.status === "needs_review" ? (
+                    <span className="bd rev">
+                      <i></i>
+                      {figure.value ? "Low confidence" : "Missing"}
+                    </span>
+                  ) : null}
+                  {figure.status === "suggested" || figure.status === "needs_review" ? (
                     <>
                       <button
                         className="btn s sm"

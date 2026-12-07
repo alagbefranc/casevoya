@@ -177,7 +177,13 @@ describe("llama document pipeline tenancy", () => {
       claimed[0].job_id,
       JSON.stringify({
         stage: "extracting",
-        progress: { fileId: "dfl-synthetic" },
+        progress: {
+          fileId: "dfl-synthetic",
+          parseJobId: "pjb-synthetic",
+          parseJobIds: ["pjb-synthetic", "pjb-side"],
+          splitJobId: "spl-synthetic",
+          segments: [{ extractJobId: "ext-synthetic", classifyJobId: "clj-synthetic" }],
+        },
         file: { fileId: "dfl-synthetic", directoryFileId: "dfi-synthetic" },
         sections: [{ index: 0, documentType: "passport", confidence: 0.94, pageStart: 1, pageEnd: 1, reasoning: "Biodata page." }],
         suggestions: [
@@ -287,7 +293,7 @@ describe("llama document pipeline tenancy", () => {
       (await db.query<{ rows: unknown }>(`select public.service_claim_llama_purges(3) as rows`)).rows[0].rows,
     );
     expect(purges[0]?.file_id).toBe("dfl-synthetic");
-    expect(purges[0]?.step).toBe("directory_file");
+    expect(purges[0]?.step).toBe("extract:ext-synthetic");
 
     await asUser(db, { userId: ctx.owner, aal: "aal2", orgId: ctx.orgId, totpAgeSeconds: 0 });
     expect((await db.query(`select id from public.llama_purges`)).rows).toHaveLength(1);

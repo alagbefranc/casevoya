@@ -8,7 +8,7 @@ export type LlamaFieldRow = {
   value: string;
   citation: string;
   expiry: LlamaExpiry;
-  status: "suggested" | "accepted" | "rejected";
+  status: "suggested" | "needs_review" | "accepted" | "rejected";
 };
 
 export type LlamaIdentityGroup = {
@@ -24,7 +24,7 @@ export type LlamaFigureRow = {
   label: string;
   value: string;
   citation: string;
-  status: "suggested" | "accepted" | "rejected";
+  status: "suggested" | "needs_review" | "accepted" | "rejected";
 };
 
 export type LlamaSectionRow = {

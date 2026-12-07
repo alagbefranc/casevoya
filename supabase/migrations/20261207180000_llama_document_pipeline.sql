@@ -102,11 +102,11 @@ create table public.llama_suggestions (
   person_id uuid not null,
   kind text not null check (kind in ('identity', 'financial')),
   field_key text not null check (field_key ~ '^[a-z_]{1,40}$'),
-  value text not null check (length(btrim(value)) between 1 and 500),
+  value text not null check (length(value) <= 500),
   page integer check (page is null or (page >= 1 and page <= 5000)),
   quote text check (quote is null or length(quote) <= 400),
   expires_soon boolean not null default false,
-  status text not null default 'suggested' check (status in ('suggested', 'accepted', 'rejected')),
+  status text not null default 'suggested' check (status in ('suggested', 'needs_review', 'accepted', 'rejected')),
   reviewed_by uuid references auth.users (id),
   reviewed_at timestamptz,
   created_at timestamptz not null default now(),
@@ -116,7 +116,7 @@ create table public.llama_suggestions (
   foreign key (document_id, organization_id) references public.documents (id, organization_id),
   foreign key (document_version_id, organization_id) references public.document_versions (id, organization_id),
   foreign key (person_id, organization_id) references public.persons (id, organization_id),
-  check ((status = 'suggested') = (reviewed_at is null))
+  check ((status in ('suggested', 'needs_review')) = (reviewed_at is null))
 );
 comment on table public.llama_suggestions is
   'A suggested profile or figure value, with the page it was read from. Staff accept or reject it.';
@@ -439,7 +439,18 @@ language plpgsql
 immutable
 set search_path = ''
 as $$
+declare
+  item jsonb;
 begin
+  if p_kind = 'file' and jsonb_typeof(p_progress -> 'jobs') = 'array' then
+    for item in select value from jsonb_array_elements(p_progress -> 'jobs') loop
+      if coalesce(item ->> 'kind', '') in ('extract', 'classify', 'parse', 'split')
+         and coalesce(item ->> 'id', '') ~ '^[A-Za-z0-9_-]{1,80}$'
+         and coalesce(p_progress ->> ((item ->> 'kind') || ':' || (item ->> 'id')), '') is distinct from 'true' then
+        return (item ->> 'kind') || ':' || (item ->> 'id');
+      end if;
+    end loop;
+  end if;
   if p_kind = 'file' then
     if p_directory_id is not null and p_directory_file_id is not null and coalesce(p_progress ->> 'directory_file', '') is distinct from 'true' then
       return 'directory_file';
@@ -502,6 +513,9 @@ declare
   idx public.llama_client_indexes%rowtype;
   remote_file text;
   directory_file text;
+  jobs jsonb := '[]'::jsonb;
+  segment jsonb;
+  remote_id text;
 begin
   perform app.llama_worker();
   select * into file from public.llama_indexed_files where document_version_id = p_version_id;
@@ -515,11 +529,41 @@ begin
     and person_id = coalesce(file.person_id, job.person_id);
   remote_file := coalesce(file.file_id, job.progress ->> 'fileId');
   directory_file := coalesce(file.directory_file_id, job.progress ->> 'directoryFileId');
-  if remote_file is null and directory_file is null then
+  if remote_file is null and directory_file is null and coalesce(job.progress ->> 'parseJobId', '') = '' then
     return;
   end if;
+  if job.id is not null then
+    if jsonb_typeof(job.progress -> 'segments') = 'array' then
+      for segment in select value from jsonb_array_elements(job.progress -> 'segments') loop
+        remote_id := nullif(segment ->> 'extractJobId', '');
+        if remote_id is not null then
+          jobs := jobs || jsonb_build_array(jsonb_build_object('kind', 'extract', 'id', remote_id));
+        end if;
+        remote_id := nullif(segment ->> 'classifyJobId', '');
+        if remote_id is not null then
+          jobs := jobs || jsonb_build_array(jsonb_build_object('kind', 'classify', 'id', remote_id));
+        end if;
+      end loop;
+    end if;
+    if jsonb_typeof(job.progress -> 'parseJobIds') = 'array' then
+      for segment in select value from jsonb_array_elements(job.progress -> 'parseJobIds') loop
+        remote_id := nullif(segment #>> '{}', '');
+        if remote_id is not null then
+          jobs := jobs || jsonb_build_array(jsonb_build_object('kind', 'parse', 'id', remote_id));
+        end if;
+      end loop;
+    end if;
+    remote_id := nullif(job.progress ->> 'parseJobId', '');
+    if remote_id is not null then
+      jobs := jobs || jsonb_build_array(jsonb_build_object('kind', 'parse', 'id', remote_id));
+    end if;
+    remote_id := nullif(job.progress ->> 'splitJobId', '');
+    if remote_id is not null then
+      jobs := jobs || jsonb_build_array(jsonb_build_object('kind', 'split', 'id', remote_id));
+    end if;
+  end if;
   insert into public.llama_purges (
-    organization_id, person_id, document_version_id, kind, file_id, directory_id, directory_file_id, index_id
+    organization_id, person_id, document_version_id, kind, file_id, directory_id, directory_file_id, index_id, progress
   ) values (
     coalesce(file.organization_id, job.organization_id),
     coalesce(file.person_id, job.person_id),
@@ -528,7 +572,8 @@ begin
     remote_file,
     coalesce(idx.directory_id, job.progress ->> 'directoryId'),
     directory_file,
-    coalesce(idx.index_id, job.progress ->> 'indexId')
+    coalesce(idx.index_id, job.progress ->> 'indexId'),
+    jsonb_build_object('jobs', jobs)
   )
   on conflict do nothing;
   update public.llama_pipeline_jobs
@@ -854,7 +899,10 @@ begin
       kind := item ->> 'kind';
       field := item ->> 'field';
       raw_value := left(btrim(coalesce(item ->> 'value', '')), 500);
-      if kind not in ('identity', 'financial') or raw_value = '' or coalesce(item ->> 'sectionIndex', '') !~ '^[0-9]{1,2}$' then
+      if kind not in ('identity', 'financial') or coalesce(item ->> 'sectionIndex', '') !~ '^[0-9]{1,2}$' then
+        continue;
+      end if;
+      if raw_value = '' and coalesce(item ->> 'needsReview', '') is distinct from 'true' then
         continue;
       end if;
       if kind = 'identity' and field not in (
@@ -884,17 +932,22 @@ begin
       end if;
       insert into public.llama_suggestions (
         organization_id, section_id, document_id, document_version_id, person_id,
-        kind, field_key, value, page, quote, expires_soon
+        kind, field_key, value, page, quote, expires_soon, status
       ) values (
         job.organization_id, found_section, job.document_id, job.document_version_id, job.person_id,
         kind, field, raw_value,
         case when coalesce(item ->> 'page', '') ~ '^[0-9]{1,4}$' then (item ->> 'page')::integer else null end,
         nullif(left(coalesce(item ->> 'quote', ''), 400), ''),
-        expires_flag
+        expires_flag,
+        case when coalesce(item ->> 'needsReview', '') = 'true' then 'needs_review' else 'suggested' end
       )
       on conflict (section_id, field_key) do update
-        set value = excluded.value, page = excluded.page, quote = excluded.quote, expires_soon = excluded.expires_soon
-        where public.llama_suggestions.status = 'suggested';
+        set value = excluded.value,
+            page = excluded.page,
+            quote = excluded.quote,
+            expires_soon = excluded.expires_soon,
+            status = excluded.status
+        where public.llama_suggestions.status in ('suggested', 'needs_review');
     end loop;
   end if;
 
@@ -976,7 +1029,11 @@ declare
   remaining integer;
 begin
   perform app.llama_worker();
-  if p_step is null or p_step not in ('directory_file', 'file', 'sync', 'index', 'directory', 'done') then
+  if p_step is null
+     or (
+       p_step not in ('directory_file', 'file', 'sync', 'index', 'directory', 'done')
+       and p_step !~ '^(extract|classify|parse|split):[A-Za-z0-9_-]{1,80}$'
+     ) then
     raise exception 'llama purge step is not usable' using errcode = '22023';
   end if;
   select * into due from public.llama_purges where id = p_purge_id for update;
@@ -1046,7 +1103,8 @@ as $$
   from public.llama_suggestions suggestion
   where suggestion.section_id = p_section_id
     and suggestion.field_key = p_field
-    and suggestion.status <> 'rejected'
+    and suggestion.status in ('suggested', 'accepted')
+    and btrim(suggestion.value) <> ''
   limit 1;
 $$;
 revoke all on function app.llama_field(uuid, text) from public, anon, authenticated;
@@ -1091,12 +1149,12 @@ begin
     array['firm_owner', 'licensed_consultant', 'case_manager', 'assistant']::public.org_role[],
     true
   );
-  if row.status <> 'suggested' then
+  if row.status not in ('suggested', 'needs_review') then
     raise exception 'That reading was already reviewed.' using errcode = 'PT409';
   end if;
   update public.llama_suggestions
   set status = p_decision, reviewed_by = (select auth.uid()), reviewed_at = statement_timestamp()
-  where id = row.id and status = 'suggested';
+  where id = row.id and status in ('suggested', 'needs_review');
   perform app.record_audit_event(
     row.organization_id,
     case when p_decision = 'accepted' then 'llama.suggestion_accepted' else 'llama.suggestion_rejected' end,
@@ -1231,7 +1289,7 @@ begin
 
   update public.llama_suggestions
   set status = 'accepted', reviewed_by = (select auth.uid()), reviewed_at = statement_timestamp()
-  where section_id = section.id and status = 'suggested' and kind = 'identity';
+  where section_id = section.id and status = 'suggested' and kind = 'identity' and btrim(value) <> '';
 
   perform app.record_audit_event(
     section.organization_id,

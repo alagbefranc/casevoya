@@ -41,6 +41,12 @@ export const LLAMA_MAX_BYTES = 20 * 1024 * 1024;
 export const LLAMA_MAX_ATTEMPTS = 8;
 /** A review flag, not an immigration rule. Six months is the window staff see. */
 export const PASSPORT_EXPIRY_WARNING_DAYS = 183;
+/**
+ * Live Extract on 2026-12-07 returned a bank-statement period as "" with confidence 0.66 and no
+ * citation, and a correct closing balance at 0.79. Below this, the field is missing and needs
+ * a person, not a value to save.
+ */
+export const LLAMA_MIN_FIELD_CONFIDENCE = 0.75;
 
 export const IDENTITY_FIELDS = [
   "given_names",

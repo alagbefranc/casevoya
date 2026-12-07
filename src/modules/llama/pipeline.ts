@@ -1,7 +1,8 @@
-import { readExtractFields, readSplitSegments, remoteStatus } from "@/modules/llama/citations";
+import { collectParseJobIds, readExtractFields, readSplitSegments, remoteStatus } from "@/modules/llama/citations";
 import {
   asLlamaDocumentType,
   extractSchema,
+  isLlamaFieldKey,
   LLAMA_DOCUMENT_RULES,
   suggestionKind,
   type LlamaDocumentType,
@@ -23,11 +24,16 @@ export type SegmentProgress = {
 export type JobProgress = {
   fileId?: string;
   parseJobId?: string;
+  /** Our parse job plus any side-effect parse jobs the other APIs returned. */
+  parseJobIds?: string[];
   splitJobId?: string;
   segments?: SegmentProgress[];
   directoryId?: string;
   directoryFileId?: string;
   indexId?: string;
+  /** The index poll reached ready. The next tick lists side-effect parse jobs for this file. */
+  indexReady?: boolean;
+  sideParseChecked?: boolean;
 };
 
 export type SectionDraft = {
@@ -46,6 +52,7 @@ export type SuggestionDraft = {
   value: string;
   page: number | null;
   quote: string | null;
+  needsReview?: boolean;
 };
 
 export type LlamaPatch = {
@@ -97,7 +104,9 @@ export type LlamaRemote = {
   addDirectoryFile(directoryId: string, fileId: string, idempotencyKey: string): Promise<{ directoryFileId: string }>;
   createIndex(directoryId: string, idempotencyKey: string): Promise<{ id: string; status: string }>;
   syncIndex(indexId: string, idempotencyKey: string): Promise<void>;
-  getIndex(indexId: string): Promise<{ status: string }>;
+  getIndex(indexId: string): Promise<{ status: string; body?: unknown }>;
+  /** GET /api/v2/parse, filtered to this file. Used so a side-effect parse job can be deleted later. */
+  listParseJobs(fileId: string, parseJobId: string | null): Promise<string[]>;
 };
 
 const POLL_SECONDS = 20;
@@ -121,6 +130,20 @@ function sectionDrafts(segments: SegmentProgress[]): SectionDraft[] {
       pageEnd: segment.pageEnd,
       reasoning: segment.reasoning ?? null,
     }));
+}
+
+function withParseIds(progress: JobProgress, payload: unknown): JobProgress {
+  const found = collectParseJobIds(payload);
+  if (!found.length && progress.parseJobId) return progress;
+  const ids = new Set(progress.parseJobIds ?? []);
+  if (progress.parseJobId) ids.add(progress.parseJobId);
+  for (const id of found) ids.add(id);
+  return { ...progress, parseJobIds: [...ids] };
+}
+
+/** Classify, Extract, and Split accept a completed parse job and then do not start another parse. */
+function sourceId(progress: JobProgress, fileId: string): string {
+  return progress.parseJobId ?? fileId;
 }
 
 function directoryName(job: PipelineJob): string {
@@ -151,7 +174,11 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
   if (job.stage === "parsing" || job.stage === "queued") {
     if (!progress.parseJobId) {
       const started = await remote.startParse(fileId, `${job.id}:parse`);
-      return { stage: "parsing", progress: { ...progress, parseJobId: started.id }, retrySeconds: POLL_SECONDS };
+      return {
+        stage: "parsing",
+        progress: { ...progress, parseJobId: started.id, parseJobIds: [started.id] },
+        retrySeconds: POLL_SECONDS,
+      };
     }
     const parsed = remoteStatus((await remote.getParse(progress.parseJobId)).status);
     if (parsed === "pending") return { stage: "parsing", retrySeconds: POLL_SECONDS };
@@ -165,7 +192,7 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
 
   if (job.stage === "splitting") {
     if (!progress.splitJobId) {
-      const started = await remote.startSplit(fileId, `${job.id}:split`);
+      const started = await remote.startSplit(sourceId(progress, fileId), `${job.id}:split`);
       return { stage: "splitting", progress: { ...progress, splitJobId: started.id }, retrySeconds: POLL_SECONDS };
     }
     const body = await remote.getSplit(progress.splitJobId);
@@ -178,7 +205,7 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
       pageStart: segment.pageStart,
       pageEnd: segment.pageEnd,
     }));
-    return { stage: "classifying", progress: { ...progress, segments }, retrySeconds: 0 };
+    return { stage: "classifying", progress: { ...withParseIds(progress, body), segments }, retrySeconds: 0 };
   }
 
   const segments = progress.segments ?? [];
@@ -189,18 +216,22 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
     }
     if (!open.classifyJobId) {
       const started = await remote.startClassify({
-        fileId,
+        fileId: sourceId(progress, fileId),
         pages: pagesOf(open),
         idempotencyKey: `${job.id}:classify:${open.index}`,
       });
       const next = segments.map((segment) => (segment.index === open.index ? { ...segment, classifyJobId: started.id } : segment));
       return { stage: "classifying", progress: cloneProgress(progress, next), retrySeconds: POLL_SECONDS };
     }
-    const body = (await remote.getClassify(open.classifyJobId)) as { status?: string; result?: { type?: string; confidence?: number; reasoning?: string } };
+    const body = (await remote.getClassify(open.classifyJobId)) as {
+      status?: string;
+      result?: { type?: string; category?: string; confidence?: number; reasoning?: string };
+    };
     const status = remoteStatus(body.status);
     if (status === "pending") return { stage: "classifying", retrySeconds: POLL_SECONDS };
     const result = body.result;
-    const documentType = status === "done" && result?.type ? asLlamaDocumentType(result.type) : "other";
+    const label = result?.type ?? result?.category;
+    const documentType = status === "done" && label ? asLlamaDocumentType(label) : "other";
     const schema = extractSchema(documentType);
     const next = segments.map((segment) =>
       segment.index === open.index
@@ -216,7 +247,7 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
     const finished = next.every((segment) => segment.documentType);
     return {
       stage: finished ? "extracting" : "classifying",
-      progress: cloneProgress(progress, next),
+      progress: cloneProgress(withParseIds(progress, body), next),
       ...(finished ? { sections: sectionDrafts(next) } : {}),
       retrySeconds: finished ? 0 : POLL_SECONDS,
     };
@@ -235,7 +266,7 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
     }
     if (!open.extractJobId) {
       const started = await remote.startExtract({
-        fileId,
+        fileId: sourceId(progress, fileId),
         pages: pagesOf(open),
         schema,
         idempotencyKey: `${job.id}:extract:${open.index}`,
@@ -247,6 +278,16 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
     const status = remoteStatus((body as { status?: string }).status);
     if (status === "pending") return { stage: "extracting", retrySeconds: POLL_SECONDS };
     const fields = status === "done" ? readExtractFields(body) : [];
+    if (status === "done") {
+      const seen = new Set(fields.map((field) => field.field));
+      const properties = schema.properties;
+      if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+        for (const key of Object.keys(properties)) {
+          if (!isLlamaFieldKey(key) || seen.has(key)) continue;
+          fields.push({ field: key, value: "", page: null, quote: null, confidence: null, needsReview: true });
+        }
+      }
+    }
     const next = segments.map((segment) => (segment.index === open.index ? { ...segment, extracted: true } : segment));
     const suggestions: SuggestionDraft[] = fields.map((field) => ({
       sectionIndex: open.index,
@@ -255,11 +296,12 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
       value: field.value,
       page: field.page,
       quote: field.quote,
+      needsReview: field.needsReview,
     }));
     const finished = next.every((segment) => segment.extracted || !segment.documentType);
     return {
       stage: finished ? "indexing" : "extracting",
-      progress: cloneProgress(progress, next),
+      progress: cloneProgress(withParseIds(progress, body), next),
       suggestions,
       retrySeconds: finished ? 0 : POLL_SECONDS,
     };
@@ -304,11 +346,26 @@ export async function advanceJob(job: PipelineJob, remote: LlamaRemote, bytes: U
         retrySeconds: POLL_SECONDS,
       };
     }
-    const current = await remote.getIndex(indexId);
-    const status = remoteStatus(current.status);
-    if (status === "failed") return { stage: "failed", error: "index_failed" };
-    if (status !== "done") return { stage: "indexing", retrySeconds: POLL_SECONDS };
-    return { stage: "ready", index: { directoryId, indexId, indexStatus: "ready" }, retrySeconds: 0 };
+    if (!progress.indexReady) {
+      const current = await remote.getIndex(indexId);
+      const status = remoteStatus(current.status);
+      if (status === "failed") return { stage: "failed", error: "index_failed" };
+      if (status !== "done") return { stage: "indexing", progress: withParseIds(progress, current.body), retrySeconds: POLL_SECONDS };
+      return {
+        stage: "indexing",
+        progress: { ...withParseIds(progress, current.body), directoryId, indexId, indexReady: true },
+        index: { directoryId, indexId, indexStatus: "ready" },
+        retrySeconds: 0,
+      };
+    }
+    const listed = await remote.listParseJobs(fileId, progress.parseJobId ?? null);
+    const parseJobIds = [...new Set([...(progress.parseJobIds ?? []), ...listed])];
+    return {
+      stage: "ready",
+      progress: { ...progress, directoryId, indexId, sideParseChecked: true, parseJobIds },
+      index: { directoryId, indexId, indexStatus: "ready" },
+      retrySeconds: 0,
+    };
   }
 
   return { retrySeconds: POLL_SECONDS };

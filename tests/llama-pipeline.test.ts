@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { citedAnswer, readChatStream, scopeCitations, UNCITED_ANSWER } from "@/modules/llama/answers";
 import { checklistGaps } from "@/modules/llama/checklist";
-import { readExtractFields, readSplitSegments } from "@/modules/llama/citations";
+import { collectParseJobIds, parseJobIdsForFile, readExtractFields, readSplitSegments } from "@/modules/llama/citations";
 import { llamaCloudConfig } from "@/modules/llama/config";
 import { passportExpiry } from "@/modules/llama/expiry";
 import { createLlamaRemote } from "@/modules/llama/http";
@@ -43,10 +43,12 @@ function remote(partial: Partial<LlamaRunnerDeps["remote"]> = {}): LlamaRunnerDe
     createIndex: vi.fn(async () => ({ id: "idx-1", status: "pending" })),
     syncIndex: vi.fn(async () => undefined),
     getIndex: vi.fn(async () => ({ status: "ready" })),
+    listParseJobs: vi.fn(async () => []),
     deleteDirectoryFile: vi.fn(async () => undefined),
     deleteFile: vi.fn(async () => undefined),
     deleteIndex: vi.fn(async () => undefined),
     deleteDirectory: vi.fn(async () => undefined),
+    deleteRemoteJob: vi.fn(async () => undefined),
     ...partial,
   };
 }
@@ -86,13 +88,41 @@ describe("llama checklist, expiry, and citations", () => {
         },
       },
     });
-    expect(fields).toEqual([{ field: "given_names", value: "Alex", page: 1, quote: "ALEX" }]);
+    expect(fields).toEqual([
+      { field: "given_names", value: "Alex", page: 1, quote: "ALEX", confidence: null, needsReview: false },
+      { field: "family_name", value: "", page: null, quote: null, confidence: null, needsReview: true },
+    ]);
+  });
+
+  it("treats an empty low-confidence field as needing review and keeps a number", () => {
+    const fields = readExtractFields({
+      status: "COMPLETED",
+      extract_result: { account_holder: "Jane Example Testperson", period_start: "", closing_balance: 6457.39 },
+      extract_metadata: {
+        field_metadata: {
+          document_metadata: {
+            account_holder: { confidence: 0.94, citation: [{ page: 1, matching_text: "Jane Example Testperson" }] },
+            period_start: { confidence: 0.6640441481675223 },
+            closing_balance: { confidence: 0.7904687182532223, citation: [{ page: 1, matching_text: "$6,457.39" }] },
+          },
+        },
+        parse_job_id: "pjb-sideeffect",
+      },
+    });
+    expect(fields.find((field) => field.field === "period_start")).toMatchObject({ value: "", needsReview: true, quote: null });
+    expect(fields.find((field) => field.field === "closing_balance")).toMatchObject({ value: "6457.39", needsReview: false });
+    expect(fields.find((field) => field.field === "account_holder")?.needsReview).toBe(false);
+    expect(collectParseJobIds({ extract_metadata: { parse_job_id: "pjb-sideeffect" } })).toEqual(["pjb-sideeffect"]);
+    expect(parseJobIdsForFile({ items: [{ id: "pjb-ours", file_id: "file-1" }, { id: "pjb-theirs", file_id: "file-2" }] }, "file-1", null)).toEqual(["pjb-ours"]);
   });
 
   it("reads split segments from page ranges", () => {
-    expect(readSplitSegments({ status: "completed", result: { segments: [{ pages: "2-3", category: "bank_statement" }] } })).toEqual([
-      { pageStart: 2, pageEnd: 3, category: "bank_statement" },
-    ]);
+    expect(
+      readSplitSegments({
+        status: "completed",
+        result: { segments: [{ category: "bank_statement", pages: [2], confidence_category: "high" }] },
+      }),
+    ).toEqual([{ pageStart: 2, pageEnd: 2, category: "bank_statement" }]);
   });
 
   it("drops chunks that are not this client's files and withholds the answer", () => {
@@ -170,6 +200,28 @@ describe("llama http client", () => {
     expect(String(upload?.[0])).toBe("https://api.cloud.llamaindex.ai/api/v1/beta/files");
     expect(new Headers(upload?.[1]?.headers).get("Idempotency-Key")).toBe("job:upload");
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/api/v1/beta/files/dfl-1");
+  });
+
+  it("starts Split at /api/v1/split/jobs with file_input, and deletes a side-effect parse job", async () => {
+    const bodies: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (init.body && typeof init.body === "string") bodies.push(init.body);
+      if (init.method === "DELETE") return new Response(null, { status: 200 });
+      if (String(url).endsWith("/api/v1/split/jobs")) return new Response(JSON.stringify({ id: "spl-1", status: "pending" }), { status: 201 });
+      return new Response("{}", { status: 200 });
+    });
+    const client = createLlamaRemote({ apiKey: "test-key", baseUrl: "https://api.cloud.llamaindex.ai", fetch: fetchMock as unknown as typeof fetch });
+    await client.startSplit("pjb-main", "job:split");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://api.cloud.llamaindex.ai/api/v1/split/jobs");
+    expect(JSON.parse(bodies[0] ?? "{}")).toEqual({
+      file_input: "pjb-main",
+      configuration: { categories: expect.any(Array) },
+    });
+    expect(JSON.parse(bodies[0] ?? "{}").document_input).toBeUndefined();
+    await client.deleteRemoteJob("parse", "pjb-side");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe("https://api.cloud.llamaindex.ai/api/v2/parse/pjb-side");
+    await client.deleteRemoteJob("split", "spl-1");
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe("https://api.cloud.llamaindex.ai/api/v1/split/jobs/spl-1");
   });
 
   it("asks only the index it was given", async () => {

@@ -9,7 +9,8 @@ export type ClaimedJob = PipelineJob & {
 export type ClaimedPurge = {
   id: string;
   kind: "file" | "index";
-  step: "directory_file" | "file" | "sync" | "index" | "directory" | "done";
+  /** A storage step, or `extract|classify|parse|split:` plus the remote job id. */
+  step: string;
   fileId: string | null;
   directoryId: string | null;
   directoryFileId: string | null;
@@ -30,6 +31,7 @@ export type LlamaRunnerDeps = {
     deleteFile(fileId: string): Promise<void>;
     deleteIndex(indexId: string): Promise<void>;
     deleteDirectory(directoryId: string): Promise<void>;
+    deleteRemoteJob(kind: "extract" | "classify" | "parse" | "split", id: string): Promise<void>;
     syncIndex(indexId: string, idempotencyKey: string): Promise<void>;
   };
 };
@@ -93,7 +95,7 @@ export function readClaimedPurges(value: unknown): ClaimedPurge[] {
       {
         id,
         kind,
-        step: step as ClaimedPurge["step"],
+        step,
         fileId: text(row.file_id),
         directoryId: text(row.directory_id),
         directoryFileId: text(row.directory_file_id),
@@ -109,6 +111,12 @@ export function retrySeconds(attempt: number): number {
 }
 
 async function runPurgeStep(purge: ClaimedPurge, remote: LlamaRunnerDeps["remote"]): Promise<void> {
+  const remoteJob = /^(extract|classify|parse|split):([A-Za-z0-9_-]+)$/.exec(purge.step);
+  if (remoteJob) {
+    const kind = remoteJob[1] as "extract" | "classify" | "parse" | "split";
+    await remote.deleteRemoteJob(kind, remoteJob[2]);
+    return;
+  }
   switch (purge.step) {
     case "directory_file":
       if (purge.directoryId && purge.directoryFileId) await remote.deleteDirectoryFile(purge.directoryId, purge.directoryFileId);
@@ -127,10 +135,8 @@ async function runPurgeStep(purge: ClaimedPurge, remote: LlamaRunnerDeps["remote
       return;
     case "done":
       return;
-    default: {
-      const unreachable: never = purge.step;
-      throw new LlamaCallError(`unknown_purge_step_${String(unreachable)}`, false);
-    }
+    default:
+      throw new LlamaCallError("unknown_purge_step", false);
   }
 }
 

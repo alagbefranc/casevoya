@@ -1,4 +1,5 @@
 import { readChatStream, readRetrievalChunks, type RetrievalChunk } from "@/modules/llama/answers";
+import { parseJobIdsForFile } from "@/modules/llama/citations";
 import { LLAMA_DOCUMENT_RULES } from "@/modules/llama/types";
 import { LlamaCallError, type LlamaRemote } from "@/modules/llama/pipeline";
 
@@ -41,6 +42,7 @@ export function createLlamaRemote(options: LlamaHttpOptions): LlamaRemote & {
   deleteFile(fileId: string): Promise<void>;
   deleteIndex(indexId: string): Promise<void>;
   deleteDirectory(directoryId: string): Promise<void>;
+  deleteRemoteJob(kind: "extract" | "classify" | "parse" | "split", id: string): Promise<void>;
 } {
   const fetchImpl = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
@@ -92,7 +94,7 @@ export function createLlamaRemote(options: LlamaHttpOptions): LlamaRemote & {
 
   function idOf(payload: unknown): string {
     const row = record(payload);
-    const id = row?.id;
+    const id = row?.id ?? row?.job_id;
     if (typeof id !== "string" || !id) throw new LlamaCallError("missing_id", false);
     return id;
   }
@@ -135,19 +137,20 @@ export function createLlamaRemote(options: LlamaHttpOptions): LlamaRemote & {
       return { status: typeof status === "string" ? status : "pending" };
     },
     async startSplit(fileId, idempotencyKey) {
+      // Live API (2026-12-07): POST /api/v1/split/jobs, file_input is the file id or a completed parse job id. Returns 201.
       const payload = await call(
-        "/api/v1/beta/split/jobs",
+        "/api/v1/split/jobs",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ document_input: { type: "file_id", value: fileId }, configuration: { categories } }),
+          body: JSON.stringify({ file_input: fileId, configuration: { categories } }),
         },
         idempotencyKey,
       );
       return { id: idOf(payload) };
     },
     getSplit(jobId) {
-      return call(`/api/v1/beta/split/jobs/${encodeURIComponent(jobId)}`, { method: "GET" });
+      return call(`/api/v1/split/jobs/${encodeURIComponent(jobId)}`, { method: "GET" });
     },
     async startClassify(input) {
       const payload = await call(
@@ -178,6 +181,7 @@ export function createLlamaRemote(options: LlamaHttpOptions): LlamaRemote & {
             configuration: {
               tier: "agentic",
               cite_sources: true,
+              confidence_scores: true,
               extraction_target: "per_doc",
               target_pages: input.pages,
               data_schema: input.schema,
@@ -227,7 +231,11 @@ export function createLlamaRemote(options: LlamaHttpOptions): LlamaRemote & {
     },
     async getIndex(indexId) {
       const payload = await call(`/api/v1/indexes/${encodeURIComponent(indexId)}`, { method: "GET" });
-      return { status: indexStatus(payload) };
+      return { status: indexStatus(payload), body: payload };
+    },
+    async listParseJobs(fileId, parseJobId) {
+      const payload = await call("/api/v2/parse", { method: "GET" });
+      return parseJobIdsForFile(payload, fileId, parseJobId);
     },
     async retrieve(indexId, query) {
       const payload = await call("/api/v1/retrieval/retrieve", {
@@ -273,6 +281,23 @@ export function createLlamaRemote(options: LlamaHttpOptions): LlamaRemote & {
     },
     deleteDirectory(directoryId) {
       return remove(`/api/v1/beta/directories/${encodeURIComponent(directoryId)}`);
+    },
+    deleteRemoteJob(kind, id) {
+      const encoded = encodeURIComponent(id);
+      switch (kind) {
+        case "extract":
+          return remove(`/api/v2/extract/${encoded}`);
+        case "classify":
+          return remove(`/api/v2/classify/${encoded}`);
+        case "parse":
+          return remove(`/api/v2/parse/${encoded}`);
+        case "split":
+          return remove(`/api/v1/split/jobs/${encoded}`);
+        default: {
+          const unreachable: never = kind;
+          return remove(`/api/v2/parse/${String(unreachable)}`);
+        }
+      }
     },
   };
 }

@@ -22,7 +22,12 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function statusOf(value: unknown): "suggested" | "accepted" | "rejected" {
+function statusOf(value: unknown): "suggested" | "needs_review" | "accepted" | "rejected" {
+  if (value === "accepted" || value === "rejected" || value === "needs_review") return value;
+  return "suggested";
+}
+
+function sectionStatusOf(value: unknown): "suggested" | "accepted" | "rejected" {
   if (value === "accepted" || value === "rejected") return value;
   return "suggested";
 }
@@ -78,7 +83,7 @@ export async function loadLlamaReview(
       typeLabel: LLAMA_TYPE_LABEL[type],
       pages: pages(section.page_start, section.page_end),
       confidence,
-      status: statusOf(section.status),
+      status: sectionStatusOf(section.status),
       reasoning: text(section.reasoning) || null,
     };
   });
