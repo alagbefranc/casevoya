@@ -361,6 +361,8 @@ AI-05: Treat uploaded text as untrusted content. Instructions inside documents c
 
 AI-06: Contractually evaluate vendor data use, retention, processing region, subprocessors, and deletion. Do not train on client records by default. AI must be independently switchable by firm and sensitive document category. A non-AI workflow remains available.
 
+Implementation note (2026-12-07): LlamaParse is an optional document pipeline behind `documents.llama_cloud`. The global flag and each firm's override both start off, and a missing `LLAMA_CLOUD_API_KEY` sends nothing. Medical, criminal, and narrative files are not sent. Suggestions for identity and financial fields cite a page and wait for a person to accept them. Search answers are limited to that client's index inside the firm. This does not replace checklist acceptance or a consultant's review, and it is not an immigration finding. Privacy notice, terms, and the subprocessor list still have to name LlamaIndex before a firm is turned on. See `docs/integrations/llamaparse.md`.
+
 AI-07: Before release, evaluate at least 200 permissioned synthetic or de-identified examples across noisy scans, multiple names, inconsistent dates, and multilingual documents. Proposed gates: at least 98 percent precision for accepted high-confidence identity-field suggestions, source anchors for every extracted material fact, zero unauthorized tool actions, and zero cross-tenant retrieval in adversarial tests. Measure accuracy per field and language; no score removes human review.
 
 ## 16 Privacy security retention and continuity

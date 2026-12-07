@@ -179,7 +179,7 @@ This is a synthetic failure contract, not a real immigration decision. Test unkn
 1. Authenticate upload intent and confirm matter/person permission, file type, size and quota.
 2. Issue a short-lived upload authorization to a quarantine prefix with an unguessable key.
 3. Verify completion, server-side size and checksum; never trust client declarations alone.
-4. Scan, classify, generate inert previews, and optionally extract candidate fields in a worker.
+4. Scan, classify, generate inert previews, and optionally extract candidate fields in a worker. The optional LlamaParse pipeline (Parse, Split, Classify, Extract, and a per-client Index) runs only when `LLAMA_CLOUD_API_KEY` is set and both the global flag `documents.llama_cloud` and that firm's explicit override are on. It stores suggestions with page citations. A staff member accepts them; nothing is written onto a profile, a checklist, or the ledger automatically. Each client has a separate LlamaIndex directory and index. Retention removal of a stored file enqueues deletion of that remote file, and the client's index is deleted when no indexed file remains. See `docs/integrations/llamaparse.md`.
 5. Preserve originals and transformations with hashes. Failed or suspicious files remain quarantined.
 6. Reviewers accept or request changes; accepted facts reference exact evidence versions.
 7. Preparation builds a manifest of form, fact, document, source-rule and approval versions.

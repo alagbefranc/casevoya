@@ -12,6 +12,8 @@ import { Empty, Icon, Pair, Sep } from "./frame";
 import { PersonEditDialog, personEditProps, type PersonEditDialogData } from "./person-edit";
 import { PersonHistoryList } from "./person-history";
 import { ApplyChecklist, type ApplyChecklistData } from "./apply-checklist";
+import { LlamaReview } from "./llama-review";
+import type { LlamaReviewData } from "@/modules/llama/review";
 import { VoAutoRead } from "./vo-auto-read";
 import { PolicyMissingAlert } from "./portal-policies";
 import { MatterDecisionsLive, MatterSubmissions, type MatterDecisionsData, type MatterSubmissionsData } from "./matter-government";
@@ -1305,6 +1307,7 @@ export function MatterDocuments({
   autoRead = null,
   capture = null,
   bundle = null,
+  llama = null,
 }: {
   checklist: string | null;
   people: string[];
@@ -1322,10 +1325,14 @@ export function MatterDocuments({
   capture?: StaffCaptureData | null;
   /** PREP-03: document index and evidence bundle. */
   bundle?: MatterBundleData | null;
+  /** LlamaParse readings. Absent when the firm has not turned document reading on and nothing is waiting. */
+  llama?: LlamaReviewData | null;
 }) {
+  const reading = llama ? <LlamaReview data={llama} /> : null;
   if (rows.length === 0) {
     return (
       <>
+        {reading}
         <Panel>
           <Empty art={"review-queue-empty"} title={"No documents on this matter yet"} copy={"Requests and uploads appear here as the team works on the file."}>
             {request ? (
@@ -1344,6 +1351,7 @@ export function MatterDocuments({
   }
   return (
     <>
+      {reading}
       {autoRead ? <VoAutoRead data={autoRead} /> : null}
       {capture ? (
         <div className={"ph-act"}>
@@ -2099,7 +2107,7 @@ export type MatterPageData = {
   people: { cards: MatterPersonCard[]; relationships: MatterRelationship[]; history?: PersonHistoryPanel[] };
   /** `vo`: Vo's reading of one document, in the Designer's review panel (`#ocr`). */
   /** `request` (live): the person may request documents, so the empty tab offers it (#dReq). */
-  documents: { checklist: string | null; people: string[]; rows: MatterDocumentRow[]; vo?: MatterDocumentReviewData | null; filter?: boolean; request?: boolean; apply?: ApplyChecklistData | null; autoRead?: { organizationId: string; versionIds: string[]; names?: Record<string, string> } | null; capture?: StaffCaptureData | null; bundle?: MatterBundleData | null };
+  documents: { checklist: string | null; people: string[]; rows: MatterDocumentRow[]; vo?: MatterDocumentReviewData | null; filter?: boolean; request?: boolean; apply?: ApplyChecklistData | null; autoRead?: { organizationId: string; versionIds: string[]; names?: Record<string, string> } | null; capture?: StaffCaptureData | null; bundle?: MatterBundleData | null; llama?: LlamaReviewData | null };
   /** PREP-01: form templates pinned on this matter, and which approved facts fill them. Absent, the tab keeps its empty state. */
   forms?: MatterFormsData | null;
   agreements: { rows: MatterAgreementRow[]; signing: MatterSigning | null; create?: string | null };
@@ -2143,6 +2151,7 @@ export function SheetMatter({ data }: { data: MatterPageData }) {
           autoRead={data.documents.autoRead}
           capture={data.documents.capture}
           bundle={data.documents.bundle}
+          llama={data.documents.llama}
         />
       );
     case "forms":
