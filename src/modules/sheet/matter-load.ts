@@ -1,4 +1,5 @@
 import "server-only";
+import { loadLlamaReview } from "@/modules/llama/load";
 import { loadMatterRulePin } from "@/modules/sheet/rule-pin-load";
 import { loadMatterMessages } from "@/modules/messages/load";
 import { emailRuntimeConfig } from "@/lib/email/env";
@@ -879,6 +880,19 @@ export async function loadSheetMatter(staff: SheetStaff, matterId: string, query
     submissions: government.submissions,
     decisions: government.decisions,
   };
+  if (tab === "documents") {
+    const llama = await loadLlamaReview(supabase as unknown as Parameters<typeof loadLlamaReview>[0], {
+      organizationId: org,
+      matterId: matter.id,
+      role: staff.role,
+      today,
+      requests: requestRows.map((row) => ({ id: row.id, personId: row.person_id, purpose: row.purpose, status: row.status })),
+      personName,
+    }).catch(() => null);
+    if (llama && (llama.owner || llama.effective || llama.sections.length > 0 || llama.identity.length > 0 || llama.figures.length > 0)) {
+      page.documents.llama = llama;
+    }
+  }
   // SRC-05 / SRC-12: the pinned rule pack and IRCC form versions (or "No approved rule pack") on the Overview.
   if (tab === "overview") {
     page.overview.rules = await loadMatterRulePin(supabase, {

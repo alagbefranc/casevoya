@@ -50,6 +50,8 @@ The project is at specification and developer-handoff stage. Six Markdown docume
 
 **DEC-009 — Documentation is not certification.** The source register is a directory plus research history. It does not approve production rules. Source age, jurisdiction, exact provisions and applicability must be reviewed for each implemented claim.
 
+**DEC-010 — LlamaParse is optional and review-first (2026-12-07).** Document reading uses LlamaIndex Cloud (Parse, Split, Classify, Extract, Index) only when `LLAMA_CLOUD_API_KEY` is set, the global flag `documents.llama_cloud` is on, and that firm has an explicit override on. Both default off. One index per client inside the firm. Suggestions cite a page and do not change a profile, a checklist, or the ledger until a staff member accepts them. A passport expiry flag is a reminder, not an immigration finding. Remote files and indexes are deleted when retention removes the stored file or the client's last indexed file. The default API host is `https://api.cloud.llamaindex.ai`; `https://api.cloud.eu.llamaindex.ai` is the only other accepted base URL. Privacy notice, terms, and the subprocessor list are not updated by this change.
+
 ## Document map and conflict handling
 
 | File | Owns |
